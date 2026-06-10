@@ -1,0 +1,13 @@
+[package]
+name = "nexus"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+nexus-core = { path = "../nexus-core" }
+clap = { version = "4", features = ["derive"] }
+rustyline = "15"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+anyhow = "1"
+ratatui = "0.29"
+crossterm = "0.28"
