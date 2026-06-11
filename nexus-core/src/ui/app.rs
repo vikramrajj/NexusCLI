@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -9,6 +10,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
 use ratatui::{Frame, Terminal};
 
+use crate::engine::ranking::RankingEngine;
 use crate::engine::walker::{FileEntry, FileWalker, WalkConfig};
 use crate::ui::input::KeyAction;
 use crate::ui::widgets::file_tree::FileTreeState;
@@ -32,6 +34,10 @@ pub struct App {
     pub should_quit: bool,
     /// Text proportions for the dual-pane layout.
     pub pane_split: u16,
+    /// Frecency ranking engine for hot-file surfacing.
+    pub ranking: RankingEngine,
+    /// The scores file path for persistence.
+    pub scores_path: PathBuf,
 }
 
 impl App {
@@ -46,6 +52,12 @@ impl App {
         };
         let walker = FileWalker::new(&root).with_config(config);
 
+        let home = dirs_home();
+        let scores_dir = home.join(".nexus");
+        let _ = std::fs::create_dir_all(&scores_dir);
+        let scores_path = scores_dir.join("scores.json");
+        let ranking = RankingEngine::load(&scores_path).unwrap_or_else(|_| RankingEngine::new(200));
+
         Ok(Self {
             file_tree: FileTreeState::new(),
             preview: PreviewState::new(),
@@ -55,6 +67,8 @@ impl App {
             status: format!("Nexus — {}", root.display()),
             should_quit: false,
             pane_split: 50,
+            ranking,
+            scores_path,
         })
     }
 
@@ -100,19 +114,25 @@ impl App {
             KeyAction::MoveUp => self.file_tree.move_up(),
             KeyAction::EnterDir => {
                 let entry = self.entries.get(self.selected_index).cloned();
-                if let Some(entry) = entry {
-                    self.enter_dir(&entry).await?;
+                if let Some(ref entry) = entry {
+                    self.ranking.record_access(&entry.relative_path);
+                    self.enter_dir(entry).await?;
                 }
             }
             KeyAction::GoParent => self.go_parent().await?,
             KeyAction::QuickLook => {
                 if let Some(entry) = self.entries.get(self.selected_index) {
+                    self.ranking.record_access(&entry.relative_path);
                     self.preview
                         .load_preview(&entry.absolute_path, entry.metadata.is_dir)
                         .await;
                 }
             }
-            KeyAction::Quit => self.should_quit = true,
+            KeyAction::Quit => {
+                // Persist scores before exiting
+                self.ranking.save(&self.scores_path).ok();
+                self.should_quit = true;
+            }
         }
         Ok(())
     }
@@ -133,38 +153,77 @@ impl App {
     }
 
     fn draw_file_tree(&self, frame: &mut Frame, area: Rect) {
-        let items: Vec<ListItem> = self
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let name = entry
-                    .relative_path
+        let hot_files = self.ranking.hot_files(5);
+        let hot_paths: std::collections::HashSet<&PathBuf> =
+            hot_files.iter().map(|e| &e.path).collect();
+
+        let mut items: Vec<ListItem> = Vec::new();
+
+        // Hot Files section header
+        if !hot_files.is_empty() {
+            items.push(ListItem::new(Line::from(Span::styled(
+                "★ Hot Files",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ))));
+
+            for hot in &hot_files {
+                let name = hot
+                    .path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("???");
-                let icon = if entry.metadata.is_dir { "📁 " } else { "📄 " };
-                let content = format!("{}{}", icon, name);
+                let content = format!("  📄 {}", name);
+                items.push(ListItem::new(Line::from(Span::styled(
+                    content,
+                    Style::default().fg(Color::Yellow),
+                ))));
+            }
 
-                let style = if i == self.selected_index {
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Gray)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-                ListItem::new(Line::from(Span::styled(content, style)))
-            })
-            .collect();
+            // Separator
+            items.push(ListItem::new(Line::from(Span::raw(""))));
+        }
+
+        // Regular file entries (skip those already in hot files)
+        for (i, entry) in self.entries.iter().enumerate() {
+            // Skip if already shown in hot files
+            if hot_paths.contains(&entry.relative_path) {
+                continue;
+            }
+
+            let name = entry
+                .relative_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("???");
+            let icon = if entry.metadata.is_dir {
+                "📁 "
+            } else {
+                "📄 "
+            };
+            let content = format!("{}{}", icon, name);
+
+            let adjusted_index = if hot_files.is_empty() {
+                i
+            } else {
+                i + hot_files.len() + 2 // hot header + separator
+            };
+
+            let style = if adjusted_index == self.selected_index {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Gray)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            items.push(ListItem::new(Line::from(Span::styled(content, style))));
+        }
 
         let list = List::new(items)
             .block(Block::default().borders(Borders::ALL).title(" Files "))
-            .highlight_style(
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Gray),
-            );
+            .highlight_style(Style::default().fg(Color::Black).bg(Color::Gray));
 
         frame.render_widget(list, area);
     }
@@ -272,4 +331,11 @@ pub async fn run_tui(
     }
 
     Ok(())
+}
+
+/// Return the home directory path.
+fn dirs_home() -> PathBuf {
+    std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
 }

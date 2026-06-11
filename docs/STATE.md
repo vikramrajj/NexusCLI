@@ -16,16 +16,17 @@
 - [x] 14 tests passing, clippy clean, zero unsafe
 - [x] Pushed to github.com/vikramrajj/NexusCLI
 
-## v0.2 — SmartRank ⬜
+## v0.2 — SmartRank ✅
 
-### Active
-- ⬜ Create ranking engine + tests
-- ⬜ Score persistence to ~/.nexus/scores.json
-- ⬜ TUI: Hot Files section
-- ⬜ Fuzzy search ranked by frecency
-
-### Pending
-- ⬜ None yet — not started
+- [x] RankingEngine with frecency formula (frequency × 1/(1 + hours_since_last_access))
+- [x] ScoreEntry JSON serialization + deserialization
+- [x] Score persistence to ~/.nexus/scores.json (atomic write)
+- [x] Truncation to max_entries with tiebreaker by last_accessed
+- [x] TUI: Hot Files section in file tree (★, yellow style)
+- [x] Automatic access recording on EnterDir, QuickLook
+- [x] Score save on quit
+- [x] 12 ranking tests passing, clippy clean
+- [x] Total: 26 tests passing across all modules
 
 ## v0.3 — Code Lens ⬜
 Not started.
@@ -41,3 +42,4 @@ Not started.
 | Date | Action | Result |
 |------|--------|--------|
 | 2026-06-11 | v0.1 complete: all tests pass, clippy clean, pushed to GitHub | ✅ |
+| 2026-06-11 | v0.2 SmartRank: 12 new tests, Hot Files TUI, score persistence | ✅ |
