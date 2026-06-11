@@ -22,4 +22,10 @@ pub enum NexusError {
 
     #[error("Walk error: {0}")]
     Walk(String),
+
+    #[error("Code graph error: {0}")]
+    CodeGraph(String),
 }
+
+/// Convenience alias for Result with NexusError.
+pub type Result<T> = std::result::Result<T, NexusError>;

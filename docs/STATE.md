@@ -28,8 +28,22 @@
 - [x] 12 ranking tests passing, clippy clean
 - [x] Total: 26 tests passing across all modules
 
-## v0.3 — Code Lens ⬜
-Not started.
+## v0.3 — Code Lens 🟡 (Phase A + B done)
+
+- [x] tree-sitter parsing: Rust parser (functions, structs, impls, traits, calls, imports)
+- [x] In-memory SymbolGraph with caller/callee resolution
+- [x] CodeParser with language auto-detection (.rs, .ts, .py, .go)
+- [x] 6 parser unit tests + 4 integration tests = 10 new tests
+- [x] SQLite schema: symbols + edges tables with FTS5, triggers, WAL mode
+- [x] CodeStore CRUD: insert/load symbols, insert/load edges, clear
+- [x] FTS5 full-text search on symbol name, file_path, signature, source
+- [x] CodeStore callers/callees queries with JOIN on edges+symbols
+- [x] Indexer: walk → parse → store orchestration with ID resolution
+- [x] Reindex clears old data for full rebuild semantics
+- [x] 9 store tests + 5 indexer tests = 14 new tests
+- [ ] TUI: Code Graph pane (Phase C)
+- [ ] Python/TypeScript/Go parsers (Phase D)
+- [ ] Query engine (search, impact, explore) (Phase E)
 
 ## v0.4 — Memory Lens ⬜
 Not started.
@@ -43,3 +57,4 @@ Not started.
 |------|--------|--------|
 | 2026-06-11 | v0.1 complete: all tests pass, clippy clean, pushed to GitHub | ✅ |
 | 2026-06-11 | v0.2 SmartRank: 12 new tests, Hot Files TUI, score persistence | ✅ |
+| 2026-06-11 | v0.3 Phase B: SQLite+FTS5 store + Indexer, 14 new tests, 50 total | ✅ |
