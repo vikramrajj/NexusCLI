@@ -27,29 +27,18 @@
 ## Module Map
 ```
 nexus-core/src/
-├── lib.rs              → pub mod engine, error, suggest, ui, codegen, memory, agent
+├── lib.rs              → pub mod engine, error, suggest, ui, codegen, memory, agent, paths
 ├── error.rs            → NexusError enum (thiserror)
+├── paths.rs            → nexus_home, codegraph_db_path, scores/history/memory paths
 ├── engine/
-│   ├── mod.rs
-│   ├── walker.rs       → FileWalker, FileEntry, FileMetadata, WalkConfig
+│   ├── walker.rs       → FileWalker, FileEntry, WalkConfig
 │   ├── gitignore.rs    → GitIgnoreFilter (globset-based)
-│   └── ranking.rs      → RankingEngine, ScoreEntry (frecency) [v0.2]
-├── suggest/
-│   ├── mod.rs
-│   ├── completer.rs    → NexusCompleter (fuzzy prefix matching)
-│   ├── hinter.rs       → NexusHinter (history-based command prediction)
-│   └── history.rs      → PersistentHistory (JSON, atomic writes)
-├── ui/
-│   ├── mod.rs          → pub use app::{run_tui, App}
-│   ├── app.rs          → App state + event loop + draw methods
-│   ├── input.rs        → KeyAction enum + key mapping
-│   └── widgets/
-│       ├── mod.rs
-│       ├── file_tree.rs → FileTreeState (navigation state)
-│       └── preview.rs   → PreviewState (quick-look, binary detection)
-├── codegen/            → Code Lens [v0.3]
-├── memory/             → Memory Lens [v0.4]
-└── agent/              → Nexus Agent [v0.5]
+│   └── ranking.rs      → RankingEngine, ScoreEntry (frecency)
+├── suggest/            → completer, hinter, PersistentHistory
+├── ui/                 → App, file_tree, preview, code_graph
+├── codegen/            → parsers, indexer, store, query
+├── memory/             → MemoryStore, search
+└── agent/              → ChatProvider, tools, AgentSession
 ```
 
 ## Key Types

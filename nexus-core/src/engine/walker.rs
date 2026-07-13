@@ -1,15 +1,15 @@
 use std::collections::VecDeque;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::error::NexusError;
 use crate::engine::gitignore::GitIgnoreFilter;
+use crate::engine::ranking::RankingEngine;
 
 /// Metadata extracted from a file or directory entry.
 #[derive(Debug, Clone)]
 pub struct FileMetadata {
-    /// Unix permission bits (e.g., 0o644).
+    /// Unix permission bits (e.g., 0o644). 0 on non-Unix.
     pub mode: u32,
     /// Size in bytes.
     pub size: u64,
@@ -19,6 +19,17 @@ pub struct FileMetadata {
     pub is_dir: bool,
     /// Whether this entry is a symlink.
     pub is_symlink: bool,
+}
+
+#[cfg(unix)]
+fn file_mode(meta: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode()
+}
+
+#[cfg(not(unix))]
+fn file_mode(_meta: &std::fs::Metadata) -> u32 {
+    0
 }
 
 /// A discovered file system entry with its metadata and depth from root.
@@ -148,9 +159,31 @@ impl FileWalker {
     /// Walks the tree and filters entries using a case-insensitive substring
     /// match on the file name.
     pub async fn search(&self, query: &str) -> Result<Vec<FileEntry>, NexusError> {
+        self.search_internal(query, None).await
+    }
+
+    /// Search with frecency ranking.
+    ///
+    /// Same as `search`, but sorts results by frecency score (descending)
+    /// when a `RankingEngine` is provided. Entries with no recorded score
+    /// sort after all scored entries.
+    pub async fn search_ranked(
+        &self,
+        query: &str,
+        ranking: Option<&RankingEngine>,
+    ) -> Result<Vec<FileEntry>, NexusError> {
+        self.search_internal(query, ranking).await
+    }
+
+    /// Internal search that optionally ranks results by frecency.
+    async fn search_internal(
+        &self,
+        query: &str,
+        ranking: Option<&RankingEngine>,
+    ) -> Result<Vec<FileEntry>, NexusError> {
         let all = self.walk().await?;
         let query_lower = query.to_lowercase();
-        let results: Vec<FileEntry> = all
+        let mut results: Vec<FileEntry> = all
             .into_iter()
             .filter(|entry| {
                 entry
@@ -161,6 +194,63 @@ impl FileWalker {
                     .unwrap_or(false)
             })
             .collect();
+
+        if let Some(ranking) = ranking {
+            ranking.sort_by_rank(&mut results);
+        } else {
+            // Default sort: depth then path (same as walk)
+            results.sort_by(|a, b| {
+                a.depth
+                    .cmp(&b.depth)
+                    .then_with(|| a.relative_path.cmp(&b.relative_path))
+            });
+        }
+
+        Ok(results)
+    }
+
+    /// Search using a gitignore-style glob pattern.
+    ///
+    /// Uses the `globset` crate to match file paths against the given pattern.
+    /// Results can optionally be frecency-ranked.
+    pub async fn search_glob(
+        &self,
+        pattern: &str,
+        ranking: Option<&RankingEngine>,
+    ) -> Result<Vec<FileEntry>, NexusError> {
+        use globset::{Glob, GlobSetBuilder};
+
+        let all = self.walk().await?;
+
+        let mut builder = GlobSetBuilder::new();
+        let glob_pattern = if pattern.contains('/') {
+            pattern.to_string()
+        } else {
+            format!("**/{}", pattern)
+        };
+        builder.add(
+            Glob::new(&glob_pattern)
+                .map_err(|e| NexusError::History(format!("invalid glob: {}", e)))?,
+        );
+        let globset = builder
+            .build()
+            .map_err(|e| NexusError::History(format!("glob build: {}", e)))?;
+
+        let mut results: Vec<FileEntry> = all
+            .into_iter()
+            .filter(|entry| globset.is_match(&entry.relative_path))
+            .collect();
+
+        if let Some(ranking) = ranking {
+            ranking.sort_by_rank(&mut results);
+        } else {
+            results.sort_by(|a, b| {
+                a.depth
+                    .cmp(&b.depth)
+                    .then_with(|| a.relative_path.cmp(&b.relative_path))
+            });
+        }
+
         Ok(results)
     }
 
@@ -174,7 +264,7 @@ impl FileWalker {
 
         let meta = tokio::fs::symlink_metadata(&absolute).await?;
 
-        let mode = meta.permissions().mode();
+        let mode = file_mode(&meta);
         let is_dir = meta.is_dir();
         let is_symlink = meta.file_type().is_symlink();
 
@@ -235,7 +325,7 @@ impl FileWalker {
             let symlink_meta = tokio::fs::symlink_metadata(&abs_path).await?;
 
             let metadata = FileMetadata {
-                mode: symlink_meta.permissions().mode(),
+                mode: file_mode(&symlink_meta),
                 size: symlink_meta.len(),
                 modified: symlink_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
                 is_dir: symlink_meta.is_dir(),
@@ -263,5 +353,113 @@ impl FileWalker {
 
         Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::ranking::RankingEngine;
+    use std::fs;
+
+    fn create_mock_tree(root: &Path, tree: &[&str]) {
+        for entry in tree {
+            let full = root.join(entry);
+            if entry.ends_with('/') {
+                fs::create_dir_all(&full).unwrap();
+            } else {
+                if let Some(parent) = full.parent() {
+                    fs::create_dir_all(parent).unwrap();
+                }
+                fs::write(&full, entry).unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_search_basic_substring() {
+        let dir = tempfile::tempdir().unwrap();
+        create_mock_tree(dir.path(), &[
+            "src/main.rs",
+            "src/lib.rs",
+            "README.md",
+            "Cargo.toml",
+        ]);
+        let walker = FileWalker::new(dir.path());
+        let results = walker.search("main").await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].relative_path, PathBuf::from("src/main.rs"));
+    }
+
+    #[tokio::test]
+    async fn test_search_case_insensitive() {
+        let dir = tempfile::tempdir().unwrap();
+        create_mock_tree(dir.path(), &[
+            "Src/Main.rs",
+            "src/lib.rs",
+        ]);
+        let walker = FileWalker::new(dir.path());
+        let results = walker.search("main").await.unwrap();
+        assert_eq!(results.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_search_ranked_with_frecency() {
+        let dir = tempfile::tempdir().unwrap();
+        create_mock_tree(dir.path(), &[
+            "src/core.rs",
+            "src/utils.rs",
+            "README.md",
+        ]);
+
+        let mut ranking = RankingEngine::new(100);
+        // Access utils.rs more than core.rs
+        ranking.record_access(Path::new("src/utils.rs"));
+        ranking.record_access(Path::new("src/utils.rs"));
+        ranking.record_access(Path::new("src/utils.rs"));
+        ranking.record_access(Path::new("src/core.rs"));
+
+        let walker = FileWalker::new(dir.path());
+        let results = walker.search_ranked("rs", Some(&ranking)).await.unwrap();
+
+        assert_eq!(results.len(), 2);
+        // utils.rs should be first (higher frecency)
+        assert_eq!(results[0].relative_path, PathBuf::from("src/utils.rs"));
+        assert_eq!(results[1].relative_path, PathBuf::from("src/core.rs"));
+    }
+
+    #[tokio::test]
+    async fn test_search_ranked_with_no_score() {
+        let dir = tempfile::tempdir().unwrap();
+        create_mock_tree(dir.path(), &[
+            "src/a.rs",
+            "src/b.rs",
+        ]);
+
+        let ranking = RankingEngine::new(100);
+        let walker = FileWalker::new(dir.path());
+        // No scores recorded — order should be default (depth, path)
+        let results = walker.search_ranked("rs", Some(&ranking)).await.unwrap();
+        assert_eq!(results.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_search_glob_pattern() {
+        let dir = tempfile::tempdir().unwrap();
+        create_mock_tree(dir.path(), &[
+            "src/main.rs",
+            "src/foo.rs",
+            "tests/bar.rs",
+            "docs/readme.md",
+            "Cargo.toml",
+        ]);
+        let walker = FileWalker::new(dir.path());
+        // Match all .rs files
+        let results = walker.search_glob("*.rs", None).await.unwrap();
+        assert_eq!(results.len(), 3);
+        // All should be .rs files
+        for entry in &results {
+            assert!(entry.relative_path.to_string_lossy().ends_with(".rs"));
+        }
     }
 }

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -12,9 +12,20 @@ use ratatui::{Frame, Terminal};
 
 use crate::engine::ranking::RankingEngine;
 use crate::engine::walker::{FileEntry, FileWalker, WalkConfig};
+use crate::suggest::history::PersistentHistory;
+use crate::suggest::hinter::NexusHinter;
 use crate::ui::input::KeyAction;
+use crate::ui::widgets::code_graph::CodeGraphState;
 use crate::ui::widgets::file_tree::FileTreeState;
 use crate::ui::widgets::preview::PreviewState;
+
+/// Which pane mode the right side of the TUI displays.
+pub enum PaneMode {
+    /// File preview (default).
+    Files,
+    /// Code graph symbol browser.
+    CodeGraph,
+}
 
 /// Main application state for the TUI.
 pub struct App {
@@ -38,6 +49,20 @@ pub struct App {
     pub ranking: RankingEngine,
     /// The scores file path for persistence.
     pub scores_path: PathBuf,
+    /// Current right-pane mode.
+    pub mode: PaneMode,
+    /// Code graph state (symbol browser).
+    pub code_graph: CodeGraphState,
+    /// The project root for code graph indexing.
+    pub code_graph_root: PathBuf,
+    /// Persistent command/search history.
+    pub history: PersistentHistory,
+    /// Whether the file filter input is active.
+    pub filter_mode: bool,
+    /// Current filter input string.
+    pub filter_input: String,
+    /// Hinter for inline suggestions from history.
+    pub hinter: NexusHinter,
 }
 
 impl App {
@@ -58,6 +83,16 @@ impl App {
         let scores_path = scores_dir.join("scores.json");
         let ranking = RankingEngine::load(&scores_path).unwrap_or_else(|_| RankingEngine::new(200));
 
+        let code_graph_root = root.clone();
+
+        let history_path = home.join(".nexus").join("history.json");
+        let history = PersistentHistory::load(history_path).unwrap_or_else(|_| {
+            PersistentHistory::with_path(home.join(".nexus").join("history.json"))
+        });
+        let hinter = NexusHinter::from_history(
+            &history.entries().iter().cloned().collect::<Vec<_>>(),
+        );
+
         Ok(Self {
             file_tree: FileTreeState::new(),
             preview: PreviewState::new(),
@@ -69,14 +104,22 @@ impl App {
             pane_split: 50,
             ranking,
             scores_path,
+            mode: PaneMode::Files,
+            code_graph: CodeGraphState::new(),
+            code_graph_root,
+            history,
+            filter_mode: false,
+            filter_input: String::new(),
+            hinter,
         })
     }
 
     /// Reload the file entries by walking the current root.
     pub async fn reload(&mut self) -> Result<()> {
         self.entries = self.walker.walk().await?;
-        if self.selected_index >= self.entries.len() && !self.entries.is_empty() {
-            self.selected_index = self.entries.len().saturating_sub(1);
+        let row_count = self.display_row_count();
+        if self.selected_index >= row_count && row_count > 0 {
+            self.selected_index = row_count - 1;
         }
         Ok(())
     }
@@ -107,33 +150,170 @@ impl App {
         Ok(())
     }
 
-    /// Handle a key action.
-    pub async fn handle_action(&mut self, action: KeyAction) -> Result<()> {
+    /// Handle a key event. In Files mode, maps to KeyAction. In CodeGraph
+    /// mode, interprets keys for symbol browsing and search.
+    pub async fn handle_action(&mut self, key: KeyEvent) -> Result<()> {
+        match self.mode {
+            PaneMode::Files => self.handle_files_key(key).await,
+            PaneMode::CodeGraph => self.handle_codegraph_key(key).await,
+        }
+    }
+
+    async fn handle_files_key(&mut self, key: KeyEvent) -> Result<()> {
+        if self.filter_mode {
+            return self.handle_filter_key(key).await;
+        }
+
+        let action = KeyAction::from_key(key.code);
         match action {
-            KeyAction::MoveDown => self.file_tree.move_down(self.entries.len()),
-            KeyAction::MoveUp => self.file_tree.move_up(),
+            KeyAction::MoveDown => {
+                self.file_tree.move_down(self.display_row_count());
+            }
+            KeyAction::MoveUp => {
+                self.file_tree.move_up();
+            }
             KeyAction::EnterDir => {
-                let entry = self.entries.get(self.selected_index).cloned();
-                if let Some(ref entry) = entry {
+                if let Some(idx) = self.selected_entry_index() {
+                    let entry = self.entries[idx].clone();
                     self.ranking.record_access(&entry.relative_path);
-                    self.enter_dir(entry).await?;
+                    self.enter_dir(&entry).await?;
                 }
             }
             KeyAction::GoParent => self.go_parent().await?,
             KeyAction::QuickLook => {
-                if let Some(entry) = self.entries.get(self.selected_index) {
+                if let Some(idx) = self.selected_entry_index() {
+                    let entry = &self.entries[idx];
                     self.ranking.record_access(&entry.relative_path);
                     self.preview
                         .load_preview(&entry.absolute_path, entry.metadata.is_dir)
                         .await;
                 }
             }
+            KeyAction::ToggleMode => self.toggle_codegraph().await?,
             KeyAction::Quit => {
-                // Persist scores before exiting
                 self.ranking.save(&self.scores_path).ok();
+                self.history.save().ok();
                 self.should_quit = true;
             }
+            KeyAction::Noop => {
+                if let KeyCode::Char('/') = key.code {
+                    self.filter_mode = true;
+                    self.filter_input.clear();
+                    self.selected_index = 0;
+                }
+            }
         }
+        Ok(())
+    }
+
+    async fn handle_filter_key(&mut self, key: KeyEvent) -> Result<()> {
+        match key.code {
+            KeyCode::Esc => {
+                self.filter_mode = false;
+                self.filter_input.clear();
+                self.selected_index = 0;
+            }
+            KeyCode::Enter => {
+                if !self.filter_input.is_empty() {
+                    self.history.add(self.filter_input.clone());
+                    self.hinter = NexusHinter::from_history(
+                        &self.history.entries().iter().cloned().collect::<Vec<_>>(),
+                    );
+                }
+                self.filter_mode = false;
+                self.selected_index = 0;
+            }
+            KeyCode::Backspace => {
+                self.filter_input.pop();
+            }
+            KeyCode::Char(c) => {
+                self.filter_input.push(c);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn handle_codegraph_key(&mut self, key: KeyEvent) -> Result<()> {
+        match key.code {
+            KeyCode::Tab => {
+                self.mode = PaneMode::Files;
+                self.status = format!("Nexus — {}", self.walker.root().display());
+            }
+            KeyCode::Char('q') => {
+                self.ranking.save(&self.scores_path).ok();
+                self.history.save().ok();
+                self.should_quit = true;
+            }
+            KeyCode::Esc => {
+                if self.code_graph.detail_symbol.is_some() {
+                    self.code_graph.clear_detail();
+                } else if self.code_graph.input_mode {
+                    self.code_graph.input_mode = false;
+                }
+            }
+            KeyCode::Char('r') if !self.code_graph.input_mode => {
+                self.status = "Re-indexing code graph…".to_string();
+                if let Err(e) = self.code_graph.force_reindex(&self.code_graph_root) {
+                    self.status = format!("Reindex error: {}", e);
+                } else {
+                    self.status = format!(
+                        "Code Graph — {} symbols in {} files  [r: reindex]  [type to search]",
+                        self.code_graph.symbols.len(),
+                        self.code_graph.indexed_file_count,
+                    );
+                }
+            }
+            KeyCode::Char('j') => {
+                self.code_graph.move_down();
+            }
+            KeyCode::Char('k') => {
+                self.code_graph.move_up();
+            }
+            KeyCode::Enter => {
+                if self.code_graph.detail_symbol.is_some() {
+                    // Already in detail — no-op
+                } else {
+                    self.code_graph.select_symbol()?;
+                }
+            }
+            KeyCode::Char(c) => {
+                if !self.code_graph.input_mode {
+                    self.code_graph.input_mode = true;
+                    self.code_graph.search_query.clear();
+                }
+                self.code_graph.search_query.push(c);
+                self.code_graph.run_search()?;
+            }
+            KeyCode::Backspace
+                if self.code_graph.input_mode =>
+            {
+                self.code_graph.search_query.pop();
+                self.code_graph.run_search()?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn toggle_codegraph(&mut self) -> Result<()> {
+        self.mode = PaneMode::CodeGraph;
+        self.status = "Indexing code graph…".to_string();
+
+        if let Err(e) = self.code_graph.ensure_initialized(&self.code_graph_root) {
+            self.status = format!("Index error: {}", e);
+            return Ok(());
+        }
+
+        if self.code_graph.symbols.is_empty() {
+            self.code_graph.run_search()?;
+        }
+
+        self.status = format!(
+            "Code Graph — {} symbols in {} files  [Tab: files]  [type to search]",
+            self.code_graph.symbols.len(),
+            self.code_graph.indexed_file_count,
+        );
         Ok(())
     }
 
@@ -148,77 +328,128 @@ impl App {
             .split(frame.area());
 
         self.draw_file_tree(frame, chunks[0]);
-        self.draw_preview(frame, chunks[1]);
+
+        match self.mode {
+            PaneMode::Files => self.draw_preview(frame, chunks[1]),
+            PaneMode::CodeGraph => self.code_graph.draw(frame, chunks[1]),
+        }
+
         self.draw_status_bar(frame);
     }
 
-    fn draw_file_tree(&self, frame: &mut Frame, area: Rect) {
+    /// Build the display row list: each element is either an entry index
+    /// (Some) or a non-selectable header/separator (None).
+    fn display_rows(&self) -> Vec<Option<usize>> {
         let hot_files = self.ranking.hot_files(5);
         let hot_paths: std::collections::HashSet<&PathBuf> =
             hot_files.iter().map(|e| &e.path).collect();
 
-        let mut items: Vec<ListItem> = Vec::new();
-
-        // Hot Files section header
-        if !hot_files.is_empty() {
-            items.push(ListItem::new(Line::from(Span::styled(
-                "★ Hot Files",
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ))));
-
-            for hot in &hot_files {
-                let name = hot
-                    .path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("???");
-                let content = format!("  📄 {}", name);
-                items.push(ListItem::new(Line::from(Span::styled(
-                    content,
-                    Style::default().fg(Color::Yellow),
-                ))));
+        // When filtering, only show entries matching the filter
+        let filter_lower = self.filter_input.to_lowercase();
+        let matches_filter = |entry: &FileEntry| {
+            if filter_lower.is_empty() {
+                return true;
             }
-
-            // Separator
-            items.push(ListItem::new(Line::from(Span::raw(""))));
-        }
-
-        // Regular file entries (skip those already in hot files)
-        for (i, entry) in self.entries.iter().enumerate() {
-            // Skip if already shown in hot files
-            if hot_paths.contains(&entry.relative_path) {
-                continue;
-            }
-
-            let name = entry
+            entry
                 .relative_path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("???");
-            let icon = if entry.metadata.is_dir {
-                "📁 "
-            } else {
-                "📄 "
-            };
-            let content = format!("{}{}", icon, name);
+                .map(|n| n.to_lowercase().contains(&filter_lower))
+                .unwrap_or(false)
+        };
 
-            let adjusted_index = if hot_files.is_empty() {
-                i
-            } else {
-                i + hot_files.len() + 2 // hot header + separator
-            };
+        let mut rows: Vec<Option<usize>> = Vec::new();
 
-            let style = if adjusted_index == self.selected_index {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Gray)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-            };
-            items.push(ListItem::new(Line::from(Span::styled(content, style))));
+        // Hot files section (hidden during filtering)
+        if !hot_files.is_empty() && filter_lower.is_empty() {
+            rows.push(None); // "★ Hot Files" header
+            for hot in &hot_files {
+                if let Some(idx) = self.entries.iter().position(|e| e.relative_path == hot.path) {
+                    rows.push(Some(idx));
+                } else {
+                    rows.push(None);
+                }
+            }
+            rows.push(None); // separator
+        }
+
+        for (i, entry) in self.entries.iter().enumerate() {
+            if !hot_paths.contains(&entry.relative_path) && matches_filter(entry) {
+                rows.push(Some(i));
+            }
+        }
+
+        rows
+    }
+
+    /// Total number of display rows (including headers/separators).
+    fn display_row_count(&self) -> usize {
+        self.display_rows().len()
+    }
+
+    /// Map the current selected_index (display row) to an entry index.
+    fn selected_entry_index(&self) -> Option<usize> {
+        self.display_rows()
+            .get(self.selected_index)
+            .copied()
+            .flatten()
+    }
+
+    fn draw_file_tree(&self, frame: &mut Frame, area: Rect) {
+        let rows = self.display_rows();
+
+        let inner_height = area.height.saturating_sub(2) as usize; // borders
+        let skip = self.file_tree.compute_scroll_offset(inner_height);
+        let end = (skip + inner_height).min(rows.len());
+
+        let mut items: Vec<ListItem> = Vec::new();
+
+        for row_idx in skip..end {
+            match rows.get(row_idx) {
+                Some(None) => {
+                    // Could be header or separator — distinguish by position
+                    if row_idx == 0 && !self.ranking.hot_files(5).is_empty() {
+                        items.push(ListItem::new(Line::from(Span::styled(
+                            "★ Hot Files",
+                            Style::default()
+                                .fg(Color::Yellow)
+                                .add_modifier(Modifier::BOLD),
+                        ))));
+                    } else {
+                        items.push(ListItem::new(Line::from(Span::raw(""))));
+                    }
+                }
+                Some(Some(entry_idx)) => {
+                    let entry = &self.entries[*entry_idx];
+                    let name = entry
+                        .relative_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("???");
+                    let icon = if entry.metadata.is_dir { "📁 " } else { "📄 " };
+                    let content = format!("{}{}", icon, name);
+
+                    let is_hot = self
+                        .ranking
+                        .hot_files(5)
+                        .iter()
+                        .any(|h| h.path == entry.relative_path);
+
+                    let is_selected = row_idx == self.selected_index;
+                    let style = if is_selected {
+                        Style::default()
+                            .fg(Color::Black)
+                            .bg(Color::Gray)
+                            .add_modifier(Modifier::BOLD)
+                    } else if is_hot {
+                        Style::default().fg(Color::Yellow)
+                    } else {
+                        Style::default()
+                    };
+                    items.push(ListItem::new(Line::from(Span::styled(content, style))));
+                }
+                None => {}
+            }
         }
 
         let list = List::new(items)
@@ -237,7 +468,7 @@ impl App {
         frame.render_widget(block, area);
 
         if !self.preview.is_active {
-            let hint = Paragraph::new("Space — quick look preview\n\nj/k — navigate\nh/l — parent/enter\nq — quit")
+            let hint = Paragraph::new("Space — quick look preview\n\nj/k — navigate\nh/l — parent/enter\n/ — filter files\nTab — code graph\nq — quit")
                 .style(Style::default().fg(Color::DarkGray));
             frame.render_widget(hint, inner_area);
             return;
@@ -293,6 +524,26 @@ impl App {
 
     fn draw_status_bar(&self, frame: &mut Frame) {
         let area = frame.area();
+
+        if self.filter_mode {
+            // Draw filter input bar
+            let filter_area = Rect::new(area.x, area.height.saturating_sub(1), area.width, 1);
+            let hint = self.hinter.hint(&self.filter_input);
+            let mut spans = vec![
+                Span::styled("/ ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                Span::raw(&self.filter_input),
+            ];
+            if let Some(ref h) = hint {
+                let remaining = &h[self.filter_input.len()..];
+                spans.push(Span::styled(remaining, Style::default().fg(Color::DarkGray)));
+            }
+            spans.push(Span::styled("▎", Style::default().fg(Color::Cyan)));
+            let filter_bar = Paragraph::new(Line::from(spans))
+                .style(Style::default().fg(Color::Black).bg(Color::DarkGray));
+            frame.render_widget(filter_bar, filter_area);
+            return;
+        }
+
         let status_area = Rect::new(area.x, area.height.saturating_sub(1), area.width, 1);
         let status = Paragraph::new(Line::from(Span::styled(
             &self.status,
@@ -324,8 +575,7 @@ pub async fn run_tui(
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
-                let action = KeyAction::from_key(key.code);
-                app.handle_action(action).await?;
+                app.handle_action(key).await?;
             }
         }
     }

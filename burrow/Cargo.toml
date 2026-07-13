@@ -1,0 +1,28 @@
+[package]
+name = "burrow"
+version = "0.1.0"
+edition = "2021"
+description = "Mole-inspired Linux system cleaner — clean, analyze, optimize, and monitor from the terminal"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "burrow"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = "0.33"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"
+serde_json = "1"
+serial_test = "3"

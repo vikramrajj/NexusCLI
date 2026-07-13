@@ -44,23 +44,24 @@ impl Indexer {
             NexusError::CodeGraph(format!("insert symbols: {}", e))
         })?;
 
-        // Build a name → ID lookup map
-        let name_id_map: std::collections::HashMap<String, u64> = all_symbols
-            .iter()
-            .zip(symbol_ids.iter())
-            .map(|(sym, &id)| (sym.name.clone(), id))
-            .collect();
-
-        // Resolve edge source/target IDs from names
-        for edge in &mut all_edges {
-            let source_id = name_id_map.get(&edge.source_name).copied();
-            let target_id = name_id_map.get(&edge.target_name).copied();
-
-            // Only keep edges where both ends resolve
-            if let (Some(sid), Some(tid)) = (source_id, target_id) {
-                edge.source_id = Some(sid);
-                edge.target_id = Some(tid);
+        // Build a name → [(id, file_path)] multi-map for disambiguation
+        let name_map: std::collections::HashMap<String, Vec<(u64, PathBuf)>> = {
+            let mut map: std::collections::HashMap<String, Vec<(u64, PathBuf)>> =
+                std::collections::HashMap::new();
+            for (sym, &id) in all_symbols.iter().zip(symbol_ids.iter()) {
+                map.entry(sym.name.clone())
+                    .or_default()
+                    .push((id, sym.file_path.clone()));
             }
+            map
+        };
+
+        // Resolve edge source/target IDs from names.
+        // When multiple symbols share a name, prefer one in the same file
+        // as the edge's file_path. If still ambiguous, pick the first.
+        for edge in &mut all_edges {
+            edge.source_id = resolve_name(&name_map, &edge.source_name, edge.file_path.as_deref());
+            edge.target_id = resolve_name(&name_map, &edge.target_name, edge.file_path.as_deref());
         }
 
         // Filter out unresolved edges
@@ -98,7 +99,7 @@ impl Indexer {
 
             if path.is_dir() {
                 let dir_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if dir_name == ".git" || dir_name == "target" || dir_name == "node_modules" {
+                if is_skipped_dir(dir_name) {
                     continue;
                 }
                 self.collect_files(&path, symbols, edges, parser)?;
@@ -139,4 +140,52 @@ impl Indexer {
         }
         Ok(())
     }
+}
+
+/// Directories that should never be indexed (build artifacts, VCS, deps).
+fn is_skipped_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | ".svn"
+            | ".hg"
+            | ".nexus"
+            | "target"
+            | "node_modules"
+            | ".venv"
+            | "venv"
+            | "__pycache__"
+            | ".mypy_cache"
+            | ".pytest_cache"
+            | "dist"
+            | "build"
+            | "vendor"
+            | ".next"
+            | ".turbo"
+            | "coverage"
+            | ".idea"
+            | ".vscode"
+    )
+}
+
+/// Resolve a symbol name to an ID using a multi-map.
+/// When multiple symbols share the name, prefer one in the same file
+/// as `edge_file`. Falls back to the first match.
+fn resolve_name(
+    name_map: &std::collections::HashMap<String, Vec<(u64, PathBuf)>>,
+    name: &str,
+    edge_file: Option<&std::path::Path>,
+) -> Option<u64> {
+    let candidates = name_map.get(name)?;
+    if candidates.len() == 1 {
+        return Some(candidates[0].0);
+    }
+    // Try same-file preference
+    if let Some(edge_file) = edge_file {
+        if let Some((id, _)) = candidates.iter().find(|(_, fp)| fp == edge_file) {
+            return Some(*id);
+        }
+    }
+    // Fall back to first match
+    candidates.first().map(|(id, _)| *id)
 }

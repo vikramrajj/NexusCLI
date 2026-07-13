@@ -2,20 +2,20 @@
 
 ## STATE.md — Current State (June 2026)
 
-### Done
-- [x] Pillar 1 (File Lens): FileWalker, GitIgnore, TUI, CLI entry, tests
-- [x] Workspace structure (nexus-core + nexus)
-- [x] 14 tests passing, clippy clean, zero unsafe
-- [x] Git pushed to github.com/vikramrajj/NexusCLI
+### Done (as of 2026-07-13)
+- [x] Pillar 1 (File Lens)
+- [x] Pillar 2 (SmartRank)
+- [x] Pillar 0 (Code Lens) including multi-lang + query engine
+- [x] Pillar 3 (Memory Lens MVP)
+- [x] Pillar 4 (Nexus Agent MVP)
+- [x] Burrow Linux cleaner MVP
+- [x] Root README + GitHub Actions CI
 
-### Pending
-- [ ] Pillar 0 (Code Lens): AST-powered code intelligence
-- [ ] Pillar 2 (SmartRank): Frecency file intelligence
-- [ ] Pillar 3 (Memory Lens): Cross-session memory
-- [ ] Pillar 4 (Nexus Agent): Provider-agnostic AI agent
+### Pending / deferred
+- [ ] MCP server, incremental index, full agent/memory TUI panes (v0.6)
 
 ### Active
-- [ ] v0.2 — SmartRank implementation
+- [x] Implementation plan complete — see STATE.md
 
 ---
 

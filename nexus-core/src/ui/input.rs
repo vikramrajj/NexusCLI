@@ -9,6 +9,8 @@ pub enum KeyAction {
     GoParent,
     QuickLook,
     Quit,
+    ToggleMode,
+    Noop,
 }
 
 impl KeyAction {
@@ -20,8 +22,9 @@ impl KeyAction {
             KeyCode::Char('l') | KeyCode::Enter => KeyAction::EnterDir,
             KeyCode::Char('h') | KeyCode::Backspace => KeyAction::GoParent,
             KeyCode::Char(' ') => KeyAction::QuickLook,
-            KeyCode::Char('q') | KeyCode::Esc => KeyAction::Quit,
-            _ => KeyAction::MoveDown, // default no-op
+            KeyCode::Char('q') => KeyAction::Quit,
+            KeyCode::Tab => KeyAction::ToggleMode,
+            _ => KeyAction::Noop,
         }
     }
 }

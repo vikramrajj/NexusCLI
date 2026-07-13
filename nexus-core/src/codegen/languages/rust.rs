@@ -252,17 +252,35 @@ impl RustParser {
     ) {
         let caller = self.find_parent_function(node.parent(), source);
 
-        if let Some(func_name) = node
-            .child_by_field_name("function")
-            .map(|n| n.utf8_text(source.as_bytes()).unwrap().to_string())
-        {
+        if let Some(func_node) = node.child_by_field_name("function") {
+            let callee_name = match func_node.kind() {
+                "identifier" => func_node.utf8_text(source.as_bytes()).unwrap().to_string(),
+                "field_expression" => {
+                    // obj.method() → extract the field name
+                    func_node
+                        .child_by_field_name("field")
+                        .map(|n| n.utf8_text(source.as_bytes()).unwrap().to_string())
+                        .unwrap_or_else(|| "?".to_string())
+                }
+                "scoped_identifier" => {
+                    // Module::function() → extract the last segment
+                    func_node
+                        .child_by_field_name("name")
+                        .map(|n| n.utf8_text(source.as_bytes()).unwrap().to_string())
+                        .unwrap_or_else(|| {
+                            func_node.utf8_text(source.as_bytes()).unwrap().to_string()
+                        })
+                }
+                _ => return,
+            };
+
             if let Some(caller_name) = caller {
                 edges.push(Edge {
                     id: None,
                     source_id: None,
                     target_id: None,
                     source_name: caller_name,
-                    target_name: func_name,
+                    target_name: callee_name,
                     kind: EdgeKind::Calls,
                     file_path: Some(file_path.to_path_buf()),
                 });
@@ -400,7 +418,7 @@ fn a() { b(); }
 fn b() { c(); }
 fn c() {}
 "#;
-        let (symbols, edges) = parse_rust(src);
+        let (_symbols, edges) = parse_rust(src);
         let calls: Vec<&Edge> = edges.iter().filter(|e| e.kind == EdgeKind::Calls).collect();
         assert!(calls.len() >= 2, "expected >=2 calls, got {}", calls.len());
     }

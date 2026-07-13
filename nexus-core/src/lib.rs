@@ -1,6 +1,9 @@
+pub mod agent;
 pub mod codegen;
 pub mod engine;
 pub mod error;
+pub mod memory;
+pub mod paths;
 pub mod suggest;
 pub mod ui;
 

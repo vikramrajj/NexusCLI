@@ -1,4 +1,7 @@
 /target
+**/test-homes/
 **/*.rs.bk
 .nexus_history
 .DS_Store
+.nexus/
+**/.nexus/

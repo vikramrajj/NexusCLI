@@ -3,6 +3,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::engine::walker::FileEntry;
 use crate::error::NexusError;
 
 /// A single entry in the frecency score store.
@@ -99,6 +100,18 @@ impl RankingEngine {
             .iter()
             .find(|e| e.path == path)
             .map(|e| e.score)
+    }
+
+    /// Sort file entries by frecency score (descending).
+    /// Entries with no recorded score are placed at the end.
+    pub fn sort_by_rank(&self, entries: &mut [FileEntry]) {
+        entries.sort_by(|a, b| {
+            let score_a = self.get_score(&a.relative_path).unwrap_or(0.0);
+            let score_b = self.get_score(&b.relative_path).unwrap_or(0.0);
+            score_b
+                .partial_cmp(&score_a)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
     }
 
     /// Persist scores to disk as JSON.

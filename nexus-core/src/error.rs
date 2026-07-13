@@ -11,17 +11,8 @@ pub enum NexusError {
     #[error("Permission denied: {path}")]
     PermissionDenied { path: PathBuf },
 
-    #[error("File index overflow")]
-    IndexOverflow,
-
     #[error("History load/save failed: {0}")]
     History(String),
-
-    #[error("TUI terminal error: {0}")]
-    Terminal(String),
-
-    #[error("Walk error: {0}")]
-    Walk(String),
 
     #[error("Code graph error: {0}")]
     CodeGraph(String),

@@ -61,6 +61,13 @@ CREATE TRIGGER IF NOT EXISTS symbols_au AFTER UPDATE ON symbols BEGIN
     INSERT INTO symbols_fts(rowid, name, file_path, signature, source)
     VALUES (new.id, new.name, new.file_path, new.signature, new.source);
 END;
+
+CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file_path);
+CREATE INDEX IF NOT EXISTS idx_symbols_kind ON symbols(kind);
+CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
+CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id);
+CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
+CREATE INDEX IF NOT EXISTS idx_edges_kind ON edges(kind);
 ";
 
 pub struct CodeStore {
@@ -396,6 +403,81 @@ impl CodeStore {
             results.push(row.map_err(|e| NexusError::CodeGraph(format!("row: {}", e)))?);
         }
         Ok(results)
+    }
+
+    /// Get a single symbol by its ID.
+    pub fn get_symbol_by_id(&self, symbol_id: u64) -> Result<Option<Symbol>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, name, kind, file_path, line_start, line_end, col_start, col_end,
+                        visibility, parent_name, signature, language, source
+                 FROM symbols WHERE id = ?1",
+            )
+            .map_err(|e| NexusError::CodeGraph(format!("prepare get_by_id: {}", e)))?;
+
+        let mut rows = stmt
+            .query_map(params![symbol_id as i64], |row| {
+                Ok(Symbol {
+                    id: Some(row.get::<_, i64>(0)? as u64),
+                    name: row.get(1)?,
+                    kind: str_to_kind(&row.get::<_, String>(2)?),
+                    file_path: PathBuf::from(row.get::<_, String>(3)?),
+                    line_start: row.get::<_, i64>(4)? as usize,
+                    line_end: row.get::<_, i64>(5)? as usize,
+                    col_start: row.get::<_, i64>(6)? as usize,
+                    col_end: row.get::<_, i64>(7)? as usize,
+                    visibility: str_to_visibility(&row.get::<_, String>(8)?),
+                    parent_name: row.get(9)?,
+                    signature: row.get(10)?,
+                    language: str_to_language(&row.get::<_, String>(11)?),
+                    source: row.get(12)?,
+                })
+            })
+            .map_err(|e| NexusError::CodeGraph(format!("query get_by_id: {}", e)))?;
+
+        match rows.next() {
+            Some(row) => Ok(Some(row.map_err(|e| NexusError::CodeGraph(format!("row: {}", e)))?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Get all symbols defined in a given file.
+    pub fn get_symbols_by_file(&self, file_path: &Path) -> Result<Vec<Symbol>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, name, kind, file_path, line_start, line_end, col_start, col_end,
+                        visibility, parent_name, signature, language, source
+                 FROM symbols WHERE file_path = ?1 ORDER BY line_start",
+            )
+            .map_err(|e| NexusError::CodeGraph(format!("prepare by_file: {}", e)))?;
+
+        let rows = stmt
+            .query_map(params![file_path.to_string_lossy()], |row| {
+                Ok(Symbol {
+                    id: Some(row.get::<_, i64>(0)? as u64),
+                    name: row.get(1)?,
+                    kind: str_to_kind(&row.get::<_, String>(2)?),
+                    file_path: PathBuf::from(row.get::<_, String>(3)?),
+                    line_start: row.get::<_, i64>(4)? as usize,
+                    line_end: row.get::<_, i64>(5)? as usize,
+                    col_start: row.get::<_, i64>(6)? as usize,
+                    col_end: row.get::<_, i64>(7)? as usize,
+                    visibility: str_to_visibility(&row.get::<_, String>(8)?),
+                    parent_name: row.get(9)?,
+                    signature: row.get(10)?,
+                    language: str_to_language(&row.get::<_, String>(11)?),
+                    source: row.get(12)?,
+                })
+            })
+            .map_err(|e| NexusError::CodeGraph(format!("query by_file: {}", e)))?;
+
+        let mut symbols = Vec::new();
+        for row in rows {
+            symbols.push(row.map_err(|e| NexusError::CodeGraph(format!("row: {}", e)))?);
+        }
+        Ok(symbols)
     }
 }
 

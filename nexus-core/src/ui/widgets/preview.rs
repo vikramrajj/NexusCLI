@@ -76,22 +76,27 @@ impl PreviewState {
 
         let mut reader = BufReader::new(file);
         let mut line = String::new();
-        let mut line_count = 0;
+        let mut preview_count = 0;
+        let mut total_count = 0;
 
-        while line_count < 10 {
+        loop {
             line.clear();
             match reader.read_line(&mut line).await {
                 Ok(0) => break,
                 Ok(_) => {
-                    if line_count == 0 && line.contains('\0') {
+                    total_count += 1;
+                    if total_count == 1 && line.contains('\0') {
                         self.is_binary = true;
                         self.preview_lines.clear();
                         self.preview_lines.push("[Binary file]".to_string());
+                        self.total_lines = 0;
                         return;
                     }
-                    let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
-                    self.preview_lines.push(truncate(trimmed, 200));
-                    line_count += 1;
+                    if preview_count < 10 {
+                        let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
+                        self.preview_lines.push(truncate(trimmed, 200));
+                        preview_count += 1;
+                    }
                 }
                 Err(e) => {
                     self.preview_lines.push(format!("Read error: {}", e));
@@ -100,7 +105,7 @@ impl PreviewState {
             }
         }
 
-        self.total_lines = line_count;
+        self.total_lines = total_count;
     }
 }
 
