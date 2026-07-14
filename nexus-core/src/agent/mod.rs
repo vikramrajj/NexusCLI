@@ -5,5 +5,5 @@ pub mod session;
 pub mod tools;
 
 pub use provider::{ChatMessage, ChatProvider, OpenAiCompat, ProviderConfig, Role};
-pub use session::{AgentReply, AgentSession};
+pub use session::{AgentReply, AgentSession, OfflineAgentSession};
 pub use tools::{ToolContext, ToolResult, available_tools, run_tool};

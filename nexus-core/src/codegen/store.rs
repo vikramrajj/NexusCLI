@@ -68,6 +68,13 @@ CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
 CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id);
 CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
 CREATE INDEX IF NOT EXISTS idx_edges_kind ON edges(kind);
+
+CREATE TABLE IF NOT EXISTS file_fingerprints (
+    file_path TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    mtime_secs INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL DEFAULT 0
+);
 ";
 
 pub struct CodeStore {
@@ -86,11 +93,73 @@ impl CodeStore {
         Ok(Self { conn })
     }
 
-    /// Delete all symbols and edges from the database.
+    /// Delete all symbols, edges, and fingerprints from the database.
     pub fn clear(&self) -> Result<()> {
         self.conn
-            .execute_batch("DELETE FROM edges; DELETE FROM symbols; DELETE FROM symbols_fts;")
+            .execute_batch(
+                "DELETE FROM edges; DELETE FROM symbols; DELETE FROM symbols_fts; DELETE FROM file_fingerprints;",
+            )
             .map_err(|e| NexusError::CodeGraph(format!("clear: {}", e)))?;
+        Ok(())
+    }
+
+    /// Load all file fingerprints as path -> fingerprint string.
+    pub fn load_fingerprints(&self) -> Result<std::collections::HashMap<String, String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT file_path, fingerprint FROM file_fingerprints")
+            .map_err(|e| NexusError::CodeGraph(format!("prepare fingerprints: {}", e)))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| NexusError::CodeGraph(format!("query fingerprints: {}", e)))?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (path, fp) = row.map_err(|e| NexusError::CodeGraph(format!("row: {}", e)))?;
+            map.insert(path, fp);
+        }
+        Ok(map)
+    }
+
+    /// Replace the entire fingerprint set (used after a full index).
+    pub fn replace_fingerprints(
+        &self,
+        fingerprints: &[(String, String, i64, i64)],
+    ) -> Result<()> {
+        self.conn
+            .execute_batch("DELETE FROM file_fingerprints;")
+            .map_err(|e| NexusError::CodeGraph(format!("clear fingerprints: {}", e)))?;
+        let mut stmt = self
+            .conn
+            .prepare(
+                "INSERT INTO file_fingerprints (file_path, fingerprint, mtime_secs, size)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .map_err(|e| NexusError::CodeGraph(format!("prepare insert fp: {}", e)))?;
+        for (path, fp, mtime, size) in fingerprints {
+            stmt.execute(params![path, fp, mtime, size])
+                .map_err(|e| NexusError::CodeGraph(format!("insert fp: {}", e)))?;
+        }
+        Ok(())
+    }
+
+    /// Delete all edges only (symbols kept) — used during partial rebuilds.
+    pub fn clear_edges(&self) -> Result<()> {
+        self.conn
+            .execute_batch("DELETE FROM edges;")
+            .map_err(|e| NexusError::CodeGraph(format!("clear edges: {}", e)))?;
+        Ok(())
+    }
+
+    /// Delete symbols (and cascading edges) for one relative file path.
+    pub fn delete_symbols_for_file(&self, file_path: &Path) -> Result<()> {
+        self.conn
+            .execute(
+                "DELETE FROM symbols WHERE file_path = ?1",
+                params![file_path.to_string_lossy()],
+            )
+            .map_err(|e| NexusError::CodeGraph(format!("delete symbols by file: {}", e)))?;
         Ok(())
     }
 

@@ -94,47 +94,68 @@ nexus explore
 
 ```bash
 # Index the current project (writes .nexus/codegraph.db)
+# Second run with no file changes is a no-op reparse (fingerprint reuse).
 nexus index -d .
+nexus index -d . -f                # force full rebuild
 
 # Search symbols (FTS5)
 nexus graph search FileWalker -d .
 
-# Call graph
+# Call graph / impact
 nexus graph callers search -d .
 nexus graph callees walk -d .
-
-# Impact analysis (who would break if this changes?)
 nexus graph impact walk --depth 3 -d .
 
 # Symbols in one file
 nexus graph file src/engine/walker.rs -d .
+
+# Machine-readable export for agents/scripts
+nexus graph export --kind pack FileWalker -d .
+nexus graph export --kind search FileWalker -d .
+nexus graph search FileWalker -d . --json
 ```
 
-Supported languages today: **Rust**, **TypeScript / JavaScript**, **Python**, **Go**.
+Indexing respects **`.gitignore`** and skips build dirs (`target`, `node_modules`, …).  
+Edge resolution prefers **same-file**, then **same directory**, then **import-aware** targets when names collide.
+
+Supported languages: **Rust**, **TypeScript / JavaScript**, **Python**, **Go**.
 
 ### Frecency (hot files)
 
-Navigate files in the TUI; scores persist to `~/.nexus/scores.json`.
+Navigate files in the TUI; scores persist to `~/.nexus/scores.json`.  
+`nexus search` ranks matches by frecency when scores exist (`--no-rank` to disable).
 
 ```bash
 nexus hot -n 10
+nexus search walker -d .           # frecency-ranked
+nexus search walker -d . --no-rank
 ```
 
 ### Memory Lens
 
+Default store is **project-scoped** (`<cwd>/.nexus/memory/`). Use `--global` for `~/.nexus/memory/`.
+
 ```bash
 nexus memory add --kind fact --tags auth "JWT uses RS256"
-nexus memory add --kind gotcha "sqlite WAL needs fsync on NFS"
+nexus memory add -d ./my-app --kind gotcha "sqlite WAL needs fsync on NFS"
 nexus memory list
+nexus memory list --global
 nexus memory search JWT
 nexus memory forget m1234567890-1
 ```
 
 Kinds: `fact` | `decision` | `gotcha` | `pattern` | `note`
 
-### Agent (optional)
+### Agent
 
-Works with any **OpenAI-compatible** HTTP API (OpenAI, Groq, OpenRouter, Ollama with a compatible shim, etc.).
+**Offline (no API key)** — local tools only:
+
+```bash
+nexus ask --offline "who calls FileWalker::search?" -d .
+nexus ask --offline --verbose "auth flow" -d .
+```
+
+**Online** — any OpenAI-compatible HTTP API:
 
 ```bash
 export NEXUS_API_KEY=sk-...
@@ -145,11 +166,21 @@ nexus ask "who calls FileWalker::search?"
 nexus ask -d . --verbose "what would break if I rename RankingEngine?"
 ```
 
-The agent can call local tools:
+Tools: `graph_search`, `graph_explore`, `graph_impact`, `read_file` (project-scoped), `memory_search`.
 
-- `graph_search` / `graph_explore` / `graph_impact`
-- `read_file` (project-scoped, 32KB cap)
-- `memory_search`
+### MCP server (stdio JSON-RPC)
+
+For external agents (Claude Code, custom clients):
+
+```bash
+# TTY: prints method help
+nexus mcp --help
+
+# Pipe JSON-RPC (one object per line)
+echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | nexus mcp -d .
+```
+
+Tools exposed: `graph_search`, `graph_explore`, `graph_impact`, `memory_search`.
 
 ### File search / inspect
 
@@ -163,10 +194,11 @@ nexus inspect src/lib.rs
 
 | Path | Purpose |
 |------|---------|
-| `<project>/.nexus/codegraph.db` | Per-project symbol graph |
+| `<project>/.nexus/codegraph.db` | Per-project symbol graph + fingerprints |
+| `<project>/.nexus/memory/entries.json` | Project memory (default) |
 | `~/.nexus/scores.json` | Frecency scores |
 | `~/.nexus/history.json` | Filter / command history |
-| `~/.nexus/memory/entries.json` | Cross-session memory |
+| `~/.nexus/memory/entries.json` | Global memory (`--global`) |
 
 ---
 
@@ -206,14 +238,23 @@ Progress and design notes live under [`docs/`](docs/).
 
 ---
 
-## Develop
+## Develop / verify
 
 ```bash
-# Tests (unit + integration)
+# Full suite (includes incremental index, resolve, export, offline agent, MCP)
 cargo test --workspace
 
 # Lint (CI uses the same gate)
 cargo clippy --workspace --all-targets -- -D warnings
+
+# Safety
+grep -RIn --include='*.rs' -E '\bunsafe\b' nexus-core/src nexus/src burrow/src || echo "no unsafe"
+
+# Smoke
+cargo run -q -p nexus -- index -d .
+cargo run -q -p nexus -- graph export --kind pack FileWalker -d .
+cargo run -q -p nexus -- ask --offline "FileWalker" -d .
+cargo run -q -p burrow -- status --json
 
 # Release build
 cargo build --release

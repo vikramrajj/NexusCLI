@@ -38,9 +38,24 @@ pub fn history_path() -> PathBuf {
     home.join("history.json")
 }
 
-/// Memory store directory: `~/.nexus/memory/`.
+/// Global memory store directory: `~/.nexus/memory/`.
 pub fn memory_dir() -> PathBuf {
     let dir = nexus_home().join("memory");
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// Per-project memory path: `<root>/.nexus/memory/entries.json`.
+pub fn project_memory_path(project_root: &Path) -> PathBuf {
+    let dir = project_root.join(".nexus").join("memory");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("entries.json")
+}
+
+/// Open path for memory: project-local when `project_root` is Some, else global.
+pub fn memory_store_path(project_root: Option<&Path>) -> PathBuf {
+    match project_root {
+        Some(root) => project_memory_path(root),
+        None => memory_dir().join("entries.json"),
+    }
 }

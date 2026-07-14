@@ -68,6 +68,11 @@ impl MemoryStore {
         Self::open(&memory_dir().join("entries.json"))
     }
 
+    /// Open project-scoped memory at `<root>/.nexus/memory/entries.json`.
+    pub fn open_project(project_root: &Path) -> Result<Self, NexusError> {
+        Self::open(&crate::paths::project_memory_path(project_root))
+    }
+
     /// Open a store at an explicit path (used by tests).
     pub fn open(path: &Path) -> Result<Self, NexusError> {
         if let Some(parent) = path.parent() {
